@@ -63,11 +63,49 @@ jobs:
           while [ "$(date +%s)" -lt "$end" ]; do
             n=$(( n + 1 ))
             echo "::group::pass $n at $(date -u +%H:%M:%S)"
+            python -m bot.main report-if-due || echo "report failed, carrying on"
             if [ $(( n % 2 )) -eq 1 ]; then
               python -m bot.main inbox || echo "inbox failed, carrying on"
             fi
             python -m bot.main cycle || echo "cycle failed, carrying on"
             echo "::endgroup::"
-            [ "$(date +%s)" -lt "$end" ] && sleep "$gap"
+
+            # Sleeping fifteen minutes at a time through the night would wake
+            # this runner three hundred times to be told the market is shut.
+            # The broker knows when it opens; wait for that, or until this run
+            # has to hand over, whichever comes first.
+            shut=$(python -m bot.main seconds-to-open 2>/dev/null || echo 0)
+            left=$(( end - $(date +%s) ))
+            [ "$left" -le 0 ] && break
+            nap=$gap
+            if [ "${shut:-0}" -gt 0 ]; then
+              nap=$(( shut + 60 ))
+              echo "market shut for ${shut}s — waiting"
+            fi
+            [ "$nap" -gt "$left" ] && nap=$left
+            sleep "$nap"
           done
           echo "session runner finished after $n passes"
+
+      - name: Hand over to the next run
+        # A run may last six hours and the pilot lasts three days, so the only
+        # way this covers the window unattended is to start its successor. That
+        # needs a token the repository owner made: GITHUB_TOKEN deliberately
+        # cannot start a workflow, which is what stops a runaway. Without the
+        # secret this step does nothing and the cron, or a human, is the clock.
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "no DISPATCH_TOKEN — this run is the last one unless something else starts another"
+            exit 0
+          fi
+          # Hard stop: nothing is dispatched after the pilot's final report.
+          if [ "$(date -u +%s)" -ge "$(date -u -d '2026-12-18 21:30:00' +%s)" ]; then
+            echo "the pilot window has closed — not starting another run"
+            exit 0
+          fi
+          gh workflow run day.yml --repo "$GITHUB_REPOSITORY" \
+            -f hours="${HOURS:-6}" -f every="${EVERY:-15}"
+          echo "handed over to the next session runner"

@@ -26,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
         r.add_argument("--to", default=None,
                        help="send to this address instead of REPORT_TO")
     sub.add_parser("inbox", help="read and act on inbound email")
+    sub.add_parser("report-if-due",
+                   help="send today's report, unless one has already gone out")
+    sub.add_parser("seconds-to-open",
+                   help="print 0 if the market is open, else seconds until it is")
     sub.add_parser("init", help="create the database schema")
     t = sub.add_parser("test-email", help="send a test report to one address")
     t.add_argument("--to", required=True)
@@ -82,6 +86,44 @@ def main(argv: list[str] | None = None) -> int:
         from .report import send_daily_report
         ok = send_daily_report(to_override=args.to)
         return 0 if ok else 1
+
+    if args.cmd == "report-if-due":
+        # The committee is promised a report before each open, and the cron that
+        # sends it is the same cron that has not been firing. The session runner
+        # asks this on every pass; it sends at most one report a day, because
+        # the reports table remembers what has already gone out.
+        from datetime import datetime, timezone
+        from . import db
+        from .report import send_daily_report
+        now = datetime.now(timezone.utc)
+        if now.hour < 13 or (now.hour == 13 and now.minute < 30):
+            print("too early — the report goes out at 13:30 UTC")
+            return 0
+        db.init()
+        with db.connect() as conn:
+            already = conn.execute(
+                "SELECT 1 FROM reports WHERE kind='daily' AND ok "
+                "AND sent_at >= date_trunc('day', now() at time zone 'utc') "
+                "LIMIT 1").fetchone()
+        if already:
+            print("today's report has already gone out")
+            return 0
+        return 0 if send_daily_report() else 1
+
+    if args.cmd == "seconds-to-open":
+        # The session runner asks this before it sleeps. Looping every fifteen
+        # minutes through the night would wake a runner three hundred times to
+        # be told the market is shut; asking the broker when it opens costs one
+        # request and answers it once.
+        from datetime import datetime, timezone
+        from . import broker
+        clock = broker.client().get_clock()
+        if clock.is_open:
+            print(0)
+        else:
+            wait = (clock.next_open - datetime.now(timezone.utc)).total_seconds()
+            print(max(0, int(wait)))
+        return 0
 
     if args.cmd == "inbox":
         from .inbox import process_inbox

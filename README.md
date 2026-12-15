@@ -249,6 +249,15 @@ fits in one press of a button:
 | 20:25, each pilot day | Session runner | `hours=1` (covers the last half hour) |
 | 13:30, each pilot day | Daily report | none |
 
+**To make even that unnecessary**, put a fine-grained personal access token
+with *Actions: read and write* on this repository into the secret
+`DISPATCH_TOKEN`. The session runner then starts its own successor when it
+ends, so one dispatch carries the pilot to Friday without anybody watching.
+GitHub's built-in token deliberately cannot start a workflow -- that is what
+stops a runaway loop -- which is why this needs a token a person made. The
+hand-over refuses to fire after 18 December 21:30 UTC, so the chain ends with
+the pilot whatever happens.
+
 On Friday 18 December the second of those matters most: a runner alive at
 20:45 performs the final close-out itself, because every cycle checks for it.
 If none is running, dispatch **Final close-out and wrap-up** with
