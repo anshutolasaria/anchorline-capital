@@ -45,6 +45,7 @@ DEFAULTS: dict[str, float | int | bool] = {
     "max_new_entries_per_cycle": 4,
     "open_buffer_minutes": 10,      # don't trade in the first minutes after the open
     "close_buffer_minutes": 10,     # or the last few before the close
+    "final_day_no_entry_minutes": 60,   # and nothing new in the pilot's last hour
     # Immutable, enforced below regardless of what any rule set says:
     "paper_only": True,
     "allow_short": False,
@@ -209,6 +210,25 @@ def must_exit(entry_at: datetime, now: datetime, rules: dict | None = None,
                         checks=("max_holding_days",))
     return Decision(False, f"held {held} of {limit} trading days",
                     checks=("max_holding_days",))
+
+
+def entries_are_over(now: datetime, final_day: date,
+                     rules: dict | None = None) -> bool:
+    """True once the pilot is too close to its end to open anything new.
+
+    Everything open is sold fifteen minutes before the final close, so a
+    position opened at twenty past the hour would be sold at half past having
+    had no chance at all to be right or wrong. That is not a trade on the news;
+    it is a trade on the trade count, and the brief is explicit that a trade
+    without a good reason is worse than no trade. The last hour of the last day
+    is therefore read-only.
+    """
+    r = {**DEFAULTS, **(rules or {})}
+    ny = now.astimezone(NY)
+    if ny.date() != final_day:
+        return False
+    _, close_at = market_window(now)
+    return ny >= close_at - timedelta(minutes=int(r["final_day_no_entry_minutes"]))
 
 
 def is_final_closeout(now: datetime, final_day: date, rules: dict | None = None) -> bool:

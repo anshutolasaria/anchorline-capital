@@ -263,3 +263,24 @@ class TestExitSignals:
 
     def test_a_small_move_holds(self):
         assert not g.exit_signal(entry_price=100, last_price=101)[0]
+
+
+def test_the_pilot_opens_nothing_in_its_final_hour():
+    """A position opened at 15:20 on the last Friday would be sold at 15:45.
+
+    Twenty-five minutes is not a thesis playing out, it is a round trip bought
+    for the count. Exits still run; only entries stop.
+    """
+    final = date(2026, 12, 18)
+    # 14:50 ET on the final Friday — seventy minutes before the close.
+    assert not g.entries_are_over(
+        datetime(2026, 12, 18, 19, 50, tzinfo=timezone.utc), final)
+    # 15:20 ET — forty minutes left, inside the last hour.
+    assert g.entries_are_over(
+        datetime(2026, 12, 18, 20, 20, tzinfo=timezone.utc), final)
+    # The same clock time on any other day is an ordinary afternoon.
+    assert not g.entries_are_over(
+        datetime(2026, 12, 17, 20, 20, tzinfo=timezone.utc), final)
+    # Entries stop a good while before the close-out starts selling.
+    assert not g.is_final_closeout(
+        datetime(2026, 12, 18, 20, 20, tzinfo=timezone.utc), final)

@@ -462,7 +462,10 @@ def run_cycle(lookback_minutes: int = 180, dry_run: bool = False,
                 if state.is_open or dry_run:
                     summary["sold"] = handle_exits(conn, c, state, rules, now,
                                                    force_all=final, dry_run=dry_run)
-                    if not final:
+                    quiet = guardrails.entries_are_over(now, PILOT_FINAL_DAY, rules)
+                    if quiet and not final:
+                        log("the pilot's last hour — exits only, nothing new is opened")
+                    if not final and not quiet:
                         if not dry_run:
                             state = broker.account_state(c)
                         bought, flags = consider_entries(
