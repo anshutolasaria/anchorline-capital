@@ -213,7 +213,7 @@ python -m bot.main cycle --dry-run    # decide everything, order nothing
 python -m bot.main cycle              # one real cycle
 python -m bot.main report             # send the evening report
 python -m bot.main inbox              # read and act on mail
-python -m bot.main closeout           # sell everything now
+python -m bot.main closeout           # sell everything now (--dry-run to rehearse)
 ```
 
 The dashboard:
@@ -236,6 +236,14 @@ for a loop that must run every fifteen minutes.
 | `wrapup.yml` | 18 Dec, 20:45 and 21:15 | close everything, then the final report |
 
 Each has `workflow_dispatch`, so any of them can be run by hand.
+
+Two of those jobs only ever happen once, which makes them the easiest to ship
+untested, so both take an input that lets them be rehearsed without
+consequences. `wrapup.yml` with `action=closeout, dry=true` reads the account,
+settles what has filled and works out what it would sell, then stops before the
+order; with `action=wrapup, to=<address>` the final report goes to one mailbox
+instead of the committee. A scheduled run passes neither, so the real Friday
+behaves exactly as written.
 
 **Late or duplicated runs are safe.** GitHub's cron is best-effort. Every job
 takes a ten-minute lease on a row in the database; a second concurrent run sees
