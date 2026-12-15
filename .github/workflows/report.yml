@@ -36,9 +36,11 @@ jobs:
       - run: python -m bot.main inbox
         continue-on-error: true
       - name: Send the report
+        env:
+          TO: ${{ github.event.inputs.to }}
         run: |
-          if [ -n "${{ github.event.inputs.to }}" ]; then
-            python -m bot.main test-email --to "${{ github.event.inputs.to }}"
+          if [ -n "$TO" ]; then
+            python -m bot.main test-email --to "$TO"
           else
             python -m bot.main report
           fi

@@ -52,8 +52,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "closeout":
-        from .cycle import run_cycle
-        s = run_cycle(force_close=True, dry_run=args.dry_run)
+        # The close-out is the one job that cannot be skipped. It fires at 20:45
+        # on the last Friday, and so does an ordinary trading cycle, so the lock
+        # may well be held when it arrives. An ordinary cycle that loses the
+        # lock exits quietly and tries again in fifteen minutes; this one has no
+        # next time, so it waits -- in half-minute steps, for up to eight
+        # minutes, which still leaves seven before the close.
+        import time
+        from .cycle import run_cycle, log
+        deadline = time.monotonic() + 8 * 60
+        while True:
+            s = run_cycle(force_close=True, dry_run=args.dry_run)
+            if s.get("skipped") != "another cycle holds the lock":
+                break
+            if time.monotonic() >= deadline:
+                log("CLOSE-OUT NEVER GOT THE LOCK — positions may still be open")
+                return 1
+            time.sleep(30)
         print(f"close-out: sold {len(s['sold'])}"
               + (" (dry run - nothing was sold)" if args.dry_run else ""))
         return 0
