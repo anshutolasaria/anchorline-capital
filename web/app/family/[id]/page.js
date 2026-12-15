@@ -8,7 +8,10 @@ export const revalidate = 0;
 
 export default async function Family({ params }) {
   const { id } = await params;
-  const famId = Number(id) || 1;
+  // A family is a whole number between 1 and 14. Anything else -- a typo, a
+  // word -- is no family at all, and saying so is better than quietly showing
+  // someone family 1's money under the address they asked for.
+  const famId = /^\d+$/.test(id) ? Number(id) : 0;
 
   const [acct, fam, families, all, s] = await Promise.all([
     account(), Q.family(famId), Q.families(), Q.trades(), Q.stats(),
