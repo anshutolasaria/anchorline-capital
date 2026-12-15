@@ -237,6 +237,26 @@ for a loop that must run every fifteen minutes.
 
 Each has `workflow_dispatch`, so any of them can be run by hand.
 
+If the cron is not firing -- it had not produced a single run in the pilot's
+first hour, on a repository an hour old -- dispatch **Session runner** instead.
+One dispatch runs a cycle every fifteen minutes and reads the mailbox every
+half hour for as many hours as you give it, which is how a whole US session
+fits in one press of a button:
+
+| when (UTC) | dispatch | inputs |
+|---|---|---|
+| 14:30, each pilot day | Session runner | `hours=6` |
+| 20:25, each pilot day | Session runner | `hours=1` (covers the last half hour) |
+| 13:30, each pilot day | Daily report | none |
+
+On Friday 18 December the second of those matters most: a runner alive at
+20:45 performs the final close-out itself, because every cycle checks for it.
+If none is running, dispatch **Final close-out and wrap-up** with
+`action=closeout` before 21:00 and `action=wrapup` after.
+
+Nothing in the session runner bypasses the cron path -- each pass is the same
+command, taking the same database lease -- so having both running is safe.
+
 Two of those jobs only ever happen once, which makes them the easiest to ship
 untested, so both take an input that lets them be rehearsed without
 consequences. `wrapup.yml` with `action=closeout, dry=true` reads the account,
