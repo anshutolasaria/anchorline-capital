@@ -1,0 +1,33 @@
+# Secrets — never commit
+.env
+.env.local
+.env.*.local
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node / Next.js
+node_modules/
+web/.next/
+web/out/
+web/.vercel/
+.vercel/
+
+# Local data
+*.sqlite
+*.db
+.DS_Store
+
+.vercel
+.env*
+
+# The template is safe and documents what must be set; the real files above are not.
+!.env.example

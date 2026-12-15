@@ -1,0 +1,44 @@
+# The daily report, 13:30 UTC = 19:00 IST, before the US open — which is when
+# the brief says Karthik wants it.
+name: Daily report
+
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      to:
+        description: "Send to this address instead of REPORT_TO"
+        required: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      REPORT_TO: ${{ secrets.REPORT_TO }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m bot.main inbox
+        continue-on-error: true
+      - name: Send the report
+        run: |
+          if [ -n "${{ github.event.inputs.to }}" ]; then
+            python -m bot.main test-email --to "${{ github.event.inputs.to }}"
+          else
+            python -m bot.main report
+          fi

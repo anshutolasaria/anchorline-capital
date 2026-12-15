@@ -1,0 +1,75 @@
+"""Command line entry point. Every GitHub Actions job runs one of these."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m bot.main",
+                                description="Anchorline Capital paper-trading pilot")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("cycle", help="one trading cycle (exits, then entries)")
+    c.add_argument("--dry-run", action="store_true",
+                   help="read everything and decide, but place no orders")
+    c.add_argument("--lookback", type=int, default=180,
+                   help="minutes of news to read")
+
+    sub.add_parser("premarket", help="pre-open news scan, no orders")
+    sub.add_parser("closeout", help="sell every open position now")
+    sub.add_parser("report", help="build and send the daily report")
+    sub.add_parser("wrapup", help="the final report after the pilot's last close")
+    sub.add_parser("inbox", help="read and act on inbound email")
+    sub.add_parser("init", help="create the database schema")
+    t = sub.add_parser("test-email", help="send a test report to one address")
+    t.add_argument("--to", required=True)
+
+    args = p.parse_args(argv)
+
+    if args.cmd == "init":
+        from . import db
+        db.init()
+        print("schema ready")
+        return 0
+
+    if args.cmd == "cycle":
+        from .cycle import run_cycle
+        s = run_cycle(lookback_minutes=args.lookback, dry_run=args.dry_run)
+        print(f"\nbought {len(s['bought'])}, sold {len(s['sold'])}, "
+              f"settled {len(s['closed'])}"
+              + (f" | skipped: {s['skipped']}" if s.get("skipped") else ""))
+        return 0
+
+    if args.cmd == "premarket":
+        from .cycle import run_cycle
+        run_cycle(lookback_minutes=900, dry_run=True)
+        return 0
+
+    if args.cmd == "closeout":
+        from .cycle import run_cycle
+        s = run_cycle(force_close=True)
+        print(f"close-out: sold {len(s['sold'])}")
+        return 0
+
+    if args.cmd in {"report", "wrapup"}:
+        from .report import send_daily_report
+        ok = send_daily_report(final=args.cmd == "wrapup")
+        return 0 if ok else 1
+
+    if args.cmd == "test-email":
+        from .report import send_daily_report
+        ok = send_daily_report(to_override=args.to)
+        return 0 if ok else 1
+
+    if args.cmd == "inbox":
+        from .inbox import process_inbox
+        n = process_inbox()
+        print(f"processed {n} message(s)")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
