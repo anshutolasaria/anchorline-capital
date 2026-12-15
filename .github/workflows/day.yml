@@ -1,0 +1,73 @@
+# A whole session in one run, for when GitHub's scheduler is not cooperating.
+#
+# The pilot's real clock is trade.yml's cron. On the first afternoon that cron
+# did not fire at all -- the repository was an hour old and no scheduled slot,
+# trading or inbox, had produced a run -- and a pilot that only trades when
+# somebody presses a button is not the unattended system the committee was
+# promised. workflow_dispatch works whatever the scheduler is doing, and a
+# single run may last six hours, so this one dispatch covers a session.
+#
+# It loops a cycle every fifteen minutes, reads the mailbox every half hour,
+# and stops on its own. Nothing here bypasses anything: each pass is the same
+# `bot.main cycle` the cron runs, taking the same database lease, so if the
+# scheduler wakes up mid-session the two cannot act at once -- whichever gets
+# the lease works and the other exits quietly. Running it twice is safe for
+# the same reason.
+name: Session runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "how long to keep going"
+        default: "6"
+      every:
+        description: "minutes between cycles"
+        default: "15"
+
+concurrency:
+  group: anchorline-session
+  cancel-in-progress: false
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      REPORT_TO: ${{ secrets.REPORT_TO }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+      PYTHONIOENCODING: utf-8
+      HOURS: ${{ github.event.inputs.hours }}
+      EVERY: ${{ github.event.inputs.every }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: The guardrail tests, before anything touches the account
+        run: python -m pytest -q
+      - name: Trade the session
+        run: |
+          end=$(( $(date +%s) + ${HOURS:-6} * 3600 ))
+          gap=$(( ${EVERY:-15} * 60 ))
+          n=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            n=$(( n + 1 ))
+            echo "::group::pass $n at $(date -u +%H:%M:%S)"
+            if [ $(( n % 2 )) -eq 1 ]; then
+              python -m bot.main inbox || echo "inbox failed, carrying on"
+            fi
+            python -m bot.main cycle || echo "cycle failed, carrying on"
+            echo "::endgroup::"
+            [ "$(date +%s)" -lt "$end" ] && sleep "$gap"
+          done
+          echo "session runner finished after $n passes"
