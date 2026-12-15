@@ -14,6 +14,12 @@ on:
       action:
         description: "closeout or wrapup"
         default: "wrapup"
+      dry:
+        description: "closeout only: decide but sell nothing"
+        default: "false"
+      to:
+        description: "wrapup only: send here instead of REPORT_TO"
+        required: false
 
 jobs:
   final:
@@ -39,7 +45,16 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Close every open position
         if: github.event.schedule == '45 20 18 12 *' || github.event.inputs.action == 'closeout'
-        run: python -m bot.main closeout
+        env:
+          DRY: ${{ github.event.inputs.dry }}
+        run: |
+          if [ "$DRY" = "true" ]; then
+            python -m bot.main closeout --dry-run
+          else
+            python -m bot.main closeout
+          fi
       - name: Final report
         if: github.event.schedule == '15 21 18 12 *' || github.event.inputs.action == 'wrapup'
-        run: python -m bot.main wrapup
+        env:
+          TO: ${{ github.event.inputs.to }}
+        run: python -m bot.main wrapup ${TO:+--to "$TO"}

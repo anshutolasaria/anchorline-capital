@@ -17,9 +17,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="minutes of news to read")
 
     sub.add_parser("premarket", help="pre-open news scan, no orders")
-    sub.add_parser("closeout", help="sell every open position now")
-    sub.add_parser("report", help="build and send the daily report")
-    sub.add_parser("wrapup", help="the final report after the pilot's last close")
+    co = sub.add_parser("closeout", help="sell every open position now")
+    co.add_argument("--dry-run", action="store_true",
+                    help="work out what would be sold, but place no orders")
+    for name, helptext in (("report", "build and send the daily report"),
+                           ("wrapup", "the final report after the pilot's last close")):
+        r = sub.add_parser(name, help=helptext)
+        r.add_argument("--to", default=None,
+                       help="send to this address instead of REPORT_TO")
     sub.add_parser("inbox", help="read and act on inbound email")
     sub.add_parser("init", help="create the database schema")
     t = sub.add_parser("test-email", help="send a test report to one address")
@@ -48,13 +53,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "closeout":
         from .cycle import run_cycle
-        s = run_cycle(force_close=True)
-        print(f"close-out: sold {len(s['sold'])}")
+        s = run_cycle(force_close=True, dry_run=args.dry_run)
+        print(f"close-out: sold {len(s['sold'])}"
+              + (" (dry run - nothing was sold)" if args.dry_run else ""))
         return 0
 
     if args.cmd in {"report", "wrapup"}:
         from .report import send_daily_report
-        ok = send_daily_report(final=args.cmd == "wrapup")
+        ok = send_daily_report(final=args.cmd == "wrapup", to_override=args.to)
         return 0 if ok else 1
 
     if args.cmd == "test-email":
