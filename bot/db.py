@@ -371,11 +371,22 @@ def record_article(conn, *, source: str, headline: str, url: str | None,
     return row["id"]
 
 
-def seen_hashes(conn, hashes: list[str]) -> set[str]:
+def judged_hashes(conn, hashes: list[str]) -> set[str]:
+    """Articles that have actually been given a verdict.
+
+    Not the same as "articles we have stored". Storing happens before the
+    model is asked, so a cycle that is killed mid-analysis leaves rows behind
+    that have never been judged — and treating those as seen silently drops
+    them for good. Forty-five articles were lost that way on 2026-12-15.
+    An article is only finished with once an analysis exists for it.
+    """
     if not hashes:
         return set()
     rows = conn.execute(
-        "SELECT content_hash FROM articles WHERE content_hash = ANY(%s)", (hashes,)
+        """SELECT a.content_hash FROM articles a
+            WHERE a.content_hash = ANY(%s)
+              AND EXISTS (SELECT 1 FROM analyses an WHERE an.article_id = a.id)""",
+        (hashes,),
     ).fetchall()
     return {r["content_hash"] for r in rows}
 

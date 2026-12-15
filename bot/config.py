@@ -58,7 +58,7 @@ class Settings:
     alpaca_secret: str = field(default_factory=lambda: _env("ALPACA_SECRET"))
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
     gemini_model: str = field(
-        default_factory=lambda: _env("GEMINI_MODEL", "gemini-flash-latest")
+        default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.1-flash-lite")
     )
     gmail_address: str = field(default_factory=lambda: _env("GMAIL_ADDRESS"))
     gmail_app_password: str = field(default_factory=lambda: _env("GMAIL_APP_PASSWORD"))

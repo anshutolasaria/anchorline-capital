@@ -30,7 +30,13 @@ DEFAULTS: dict[str, float | int | bool] = {
     "cash_buffer_pct": 0.10,        # keep at least 10% of equity in cash
     "max_holding_days": 3,          # trading days
     "min_price": 5.00,
-    "min_avg_volume": 500_000,
+    # Liquidity is judged in dollars, not shares. A 500,000-share floor turned
+    # away IRadimed on 2026-12-15 — 76,000 shares a day, but around $3m of
+    # stock, which absorbs a $6,500 order without noticing. What matters is
+    # whether this pilot's order is small against the money that changes hands,
+    # so the share count is only a floor against genuinely dead names.
+    "min_avg_volume": 75_000,
+    "min_dollar_volume": 2_000_000,
     "min_confidence": 0.58,         # LLM confidence to open a position
     "min_source_trust": 0.45,
     "stop_loss_pct": 0.05,
@@ -49,7 +55,8 @@ DEFAULTS: dict[str, float | int | bool] = {
 MUTABLE = {
     "max_position_pct", "target_position_pct", "min_position_pct",
     "cash_buffer_pct", "max_holding_days", "min_price", "min_avg_volume",
-    "min_confidence", "min_source_trust", "stop_loss_pct", "take_profit_pct",
+    "min_dollar_volume", "min_confidence", "min_source_trust",
+    "stop_loss_pct", "take_profit_pct",
     "max_open_positions", "max_new_entries_per_cycle",
 }
 
@@ -66,6 +73,7 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "max_holding_days": (1, 3),           # the brief's 3 days is a ceiling
     "min_price": (1.0, 1000.0),
     "min_avg_volume": (0, 100_000_000),
+    "min_dollar_volume": (0, 10_000_000_000),
     "min_confidence": (0.0, 1.0),
     "min_source_trust": (0.0, 1.0),
     "stop_loss_pct": (0.005, 0.50),
@@ -274,6 +282,15 @@ def check_buy(
             checks + ["min_avg_volume"],
         )
     checks.append("min_avg_volume")
+
+    dollar_volume = avg_volume * price
+    if dollar_volume < float(r["min_dollar_volume"]):
+        return _refuse(
+            f"only ${dollar_volume:,.0f} of {ticker} trades a day, below the "
+            f"${float(r['min_dollar_volume']):,.0f} minimum — too illiquid",
+            checks + ["min_dollar_volume"],
+        )
+    checks.append("min_dollar_volume")
 
     if confidence < float(r["min_confidence"]):
         return _refuse(f"confidence {confidence:.2f} is below the "

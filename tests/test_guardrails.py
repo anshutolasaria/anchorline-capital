@@ -228,6 +228,16 @@ class TestLiquidityAndHours:
     def test_an_illiquid_stock_is_refused(self):
         assert not buy(avg_volume=1_000.0).allowed
 
+    def test_liquidity_is_judged_in_dollars_not_shares(self):
+        # 80,000 shares a day sounds thin, but at $40 that is $3.2m changing
+        # hands — ample for a $6,500 order.
+        assert buy(avg_volume=80_000.0, price=40.0).allowed
+
+    def test_a_low_priced_stock_on_thin_dollar_volume_is_refused(self):
+        d = buy(avg_volume=120_000.0, price=6.0)   # $720k a day
+        assert not d.allowed
+        assert "trades a day" in d.reason
+
     def test_the_first_minutes_after_the_open_are_skipped(self):
         d = g.is_tradeable_now(datetime(2026, 12, 15, 9, 33, tzinfo=NY))
         assert not d.allowed and "open" in d.reason

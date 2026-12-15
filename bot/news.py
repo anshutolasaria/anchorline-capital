@@ -23,7 +23,9 @@ and timestamp, so any trade can be traced back to the thing that caused it.
 """
 from __future__ import annotations
 
+import html as html_mod
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -67,7 +69,8 @@ class Article:
     summary: str = ""
     symbols: list[str] = field(default_factory=list)
     published_at: datetime | None = None
-    article_id: int | None = None  # filled in once stored
+    article_id: int | None = None       # filled in once stored
+    document_url: str | None = None     # the filing's own document, if fetched
 
     def short(self, n: int = 700) -> str:
         return (self.summary or "")[:n]
@@ -189,8 +192,16 @@ def _utc(dt) -> datetime | None:
 
 
 def _clean(html: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", html or "")
-    return re.sub(r"\s+", " ", text).strip()
+    """Tags out, entities decoded, whitespace collapsed.
+
+    SEC documents are dense with &#160; and &nbsp;; left encoded they eat the
+    model's attention and make the text harder to read than it needs to be.
+    """
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html or "",
+                  flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html_mod.unescape(text)
+    return re.sub(r"[\s\u00a0]+", " ", text).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +310,110 @@ def fetch_sec(limit: int = 40) -> list[Article]:
     return [a for a in out if a.headline]
 
 
+MAX_FILING_BYTES = 400_000
+
+
+def _sec_get(url: str, headers: dict) -> str | None:
+    """One SEC fetch, politely, and only the top of the document.
+
+    Their fair-access limit is 10 requests a second, hence the pause. The size
+    cap matters just as much: a filing with its financial statements attached
+    runs to megabytes, and everything worth reading is in the first few
+    screens. Streaming and stopping keeps both the download and the tag
+    stripping bounded.
+    """
+    try:
+        time.sleep(0.12)
+        with requests.get(url, headers=headers, timeout=20, stream=True) as r:
+            r.raise_for_status()
+            chunks, total = [], 0
+            for chunk in r.iter_content(32_768, decode_unicode=True):
+                if not chunk:
+                    continue
+                chunks.append(chunk)
+                total += len(chunk)
+                if total >= MAX_FILING_BYTES:
+                    break
+            return "".join(str(c) for c in chunks)
+    except Exception:
+        return None
+
+
+def enrich_filings(articles: list[Article], limit: int = 14,
+                   budget_seconds: float = 45.0) -> None:
+    """Fetch what an 8-K actually says, for the most recent few.
+
+    Without this the model sees "Item 1.01: Entry into a Material Definitive
+    Agreement" and nothing else — it knows something happened but not whether
+    it is good news, and scores it accordingly (0.30 across the board on
+    2026-12-15, which was the right answer to the question it was being asked).
+    The filing's own first page says what the agreement is. Two requests per
+    filing buys a judgement that means something.
+
+    Only the newest few are fetched, under a wall-clock budget, and failures
+    are silent: a filing without its text is still worth showing, it just
+    scores low, as it should. A cycle runs every fifteen minutes, so no part
+    of gathering is allowed to run unbounded.
+    """
+    s = settings()
+    if not s.sec_user_agent:
+        return
+    headers = {"User-Agent": s.sec_user_agent, "Accept-Encoding": "gzip, deflate"}
+    done = 0
+    deadline = time.monotonic() + budget_seconds
+    for a in articles:
+        if done >= limit or time.monotonic() > deadline:
+            break
+        if a.source != "sec_edgar" or not a.url or not a.symbols:
+            continue
+        index = _sec_get(a.url, headers)
+        if not index:
+            continue
+
+        # The index links the primary document behind EDGAR's inline-XBRL
+        # viewer (/ix?doc=<path>), and any exhibits directly. An EX-99 exhibit
+        # is usually the press release — the part written to be read — so it is
+        # preferred over the cover-page filing itself.
+        paths: list[str] = []
+        for href in re.findall(r'href="([^"]+)"', index):
+            if "/ix?doc=" in href:
+                paths.append(href.split("/ix?doc=", 1)[1])
+            elif href.lower().endswith(".htm") and "/Archives/" in href:
+                paths.append(href)
+        exhibits = [h for h in paths if re.search(r"ex[x_-]?99", h, re.I)]
+        ordered = exhibits + [h for h in paths if h not in exhibits]
+        if not ordered:
+            continue
+
+        text = ""
+        for href in ordered[:2]:
+            doc_url = href if href.startswith("http") else "https://www.sec.gov" + (
+                href if href.startswith("/") else "/" + href)
+            body = _sec_get(doc_url, headers)
+            if not body:
+                continue
+            candidate = _clean(body)
+            # The viewer's own JavaScript is not the filing.
+            if "XBRL Viewer" in candidate[:200] or "docsInInstance" in candidate[:400]:
+                continue
+            if len(candidate) > len(text):
+                text = candidate
+                a.document_url = doc_url
+            if len(text) > 600:
+                break
+
+        m = re.search(r"Item\s+\d+\.\d+", text)
+        if m:
+            text = text[m.start():]
+        text = text[:1800].strip()
+        if len(text) > 200:
+            a.summary = text
+            done += 1
+    if done:
+        note = "" if time.monotonic() <= deadline else " (stopped at the time budget)"
+        print(f"[news] read the text of {done} filing(s){note}")
+
+
 def fetch_rss(limit: int = 25) -> list[Article]:
     out: list[Article] = []
     for name, url in RSS_FEEDS.items():
@@ -377,6 +492,7 @@ def gather(lookback_minutes: int = 180) -> list[Article]:
                 -(a.published_at or oldest).timestamp())
 
     unique.sort(key=rank)
+
 
     # Keep the batch balanced. Filings are material by definition but terse;
     # company news carries the detail that makes a thesis checkable. Letting

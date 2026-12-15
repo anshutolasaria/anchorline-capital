@@ -208,10 +208,15 @@ def gather_new_articles(conn, lookback_minutes: int) -> list[news.Article]:
     if not arts:
         return []
     hashes = [db.content_hash(a.source, a.headline, a.url) for a in arts]
-    seen = db.seen_hashes(conn, hashes)
-    fresh = [a for a, h in zip(arts, hashes) if h not in seen]
-    log(f"  news: {len(arts)} items, {len(fresh)} not seen before")
-    return fresh[:MAX_ARTICLES_PER_CYCLE]
+    judged = db.judged_hashes(conn, hashes)
+    fresh = [a for a, h in zip(arts, hashes) if h not in judged][:MAX_ARTICLES_PER_CYCLE]
+    log(f"  news: {len(arts)} items, {len(fresh)} not yet judged")
+
+    # Only now, on the handful that will actually be read, is it worth spending
+    # two SEC requests each to find out what the filing says. Doing this before
+    # de-duplication re-fetched the same filings every cycle.
+    news.enrich_filings(fresh)
+    return fresh
 
 
 def consider_entries(conn, c, state: broker.AccountState, rules: dict,
@@ -356,11 +361,11 @@ def act_on_pending(conn, c, state: broker.AccountState, rules: dict, now: dateti
                            reason=decision.reason,
                            detail={"confidence": confidence,
                                    "source_trust": source_trust, "price": price})
-            # A refusal about the stock itself will never change; one about this
-            # moment's cash, hours or quota will, so that idea stays open.
-            if any(k in decision.checks or k in decision.reason for k in PERMANENT_REFUSALS):
-                if any(r in decision.reason for r in PERMANENT_REFUSALS):
-                    settle(idea["id"], decision.reason)
+            # A refusal about the stock itself will never change, so the idea is
+            # closed off; one about this moment's cash, hours or quota will, so
+            # the idea stays open and is reconsidered next cycle.
+            if any(phrase in decision.reason for phrase in PERMANENT_REFUSALS):
+                settle(idea["id"], decision.reason)
             continue
 
         if dry_run:

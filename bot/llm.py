@@ -36,9 +36,16 @@ from .config import settings
 
 # Models tried in order. The first that answers is used; 429/503/504 fall
 # through to the next, which keeps a cycle alive when one model is busy.
+# Flash-lite leads. Measured on 2026-12-15, gemini-3.5-flash took the full
+# 70-second request timeout on a twelve-article batch and the work then fell
+# through to flash-lite anyway, which answered the same batch in about
+# eighteen seconds with calibration that held up against the bands. A cycle
+# runs every fifteen minutes, so the fast model that answers is worth more
+# than the larger one that does not.
 MODEL_CHAIN = [
-    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
 ]
 
 # A cycle runs every 15 minutes, so the model's share of it is budgeted rather
@@ -47,7 +54,7 @@ MODEL_CHAIN = [
 # failure — it means this cycle trades on whatever it finished reading, and the
 # next one picks the rest up. Articles are only marked seen once stored, so
 # nothing is lost.
-REQUEST_TIMEOUT_MS = 70_000
+REQUEST_TIMEOUT_MS = 55_000
 DEADLINE_SECONDS = 240
 BATCH_SIZE = 12
 
