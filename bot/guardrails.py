@@ -25,7 +25,7 @@ NY = ZoneInfo("America/New_York")
 # ---------------------------------------------------------------------------
 DEFAULTS: dict[str, float | int | bool] = {
     "max_position_pct": 0.10,       # no single stock over 10% of equity
-    "target_position_pct": 0.065,   # default size for a new entry
+    "target_position_pct": 0.045,   # default size for a new entry
     "min_position_pct": 0.02,
     "cash_buffer_pct": 0.10,        # keep at least 10% of equity in cash
     "max_holding_days": 3,          # trading days
@@ -41,7 +41,7 @@ DEFAULTS: dict[str, float | int | bool] = {
     "min_source_trust": 0.45,
     "stop_loss_pct": 0.05,
     "take_profit_pct": 0.07,
-    "max_open_positions": 12,
+    "max_open_positions": 18,
     "max_new_entries_per_cycle": 4,
     "open_buffer_minutes": 10,      # don't trade in the first minutes after the open
     "close_buffer_minutes": 10,     # or the last few before the close

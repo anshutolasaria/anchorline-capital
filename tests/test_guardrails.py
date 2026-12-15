@@ -39,7 +39,10 @@ class TestPositionCap:
         d = buy()
         assert d.allowed
         assert d.notional <= 100_000 * 0.10 + 0.01
-        assert d.notional / 100_000 == pytest.approx(0.065, abs=0.01)
+        # The size comes from the rule, not from a second copy of the number
+        # kept here -- a test that restates a weight only proves it was typed twice.
+        assert d.notional / 100_000 == pytest.approx(
+            g.DEFAULTS["target_position_pct"], abs=0.005)
 
     def test_cannot_add_to_a_position_already_at_the_cap(self):
         d = buy(existing_position_value=10_000.0)
