@@ -1,4 +1,8 @@
 alpaca-py==0.33.1
+# alpaca-py imports pytz but does not declare it. A clean GitHub Actions
+# runner has no pytz, so the import fails there while working locally on a
+# machine that happens to have it. Pinned here rather than left to luck.
+pytz==2024.2
 google-genai==1.21.0
 psycopg[binary]==3.2.3
 python-dotenv==1.0.1
