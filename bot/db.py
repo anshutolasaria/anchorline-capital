@@ -340,6 +340,16 @@ def with_lock(name: str, conn: Session | None = None,
 
 
 def start_run(conn, kind: str) -> int:
+    # A run that was killed never got to write its ending, so it sits as
+    # "running" for ever and the run-health panel reads as if the system were
+    # still busy with something it abandoned twenty minutes ago. Nothing can
+    # outlive the lock's ten-minute lease, so anything older than half an hour
+    # is finished, one way or another; say so rather than leave it hanging.
+    conn.execute(
+        "UPDATE runs SET status='abandoned', finished_at=now(), "
+        "error='the process stopped before it could record an ending' "
+        "WHERE status='running' AND started_at < now() - interval '30 minutes'"
+    )
     return conn.execute(
         "INSERT INTO runs (kind) VALUES (%s) RETURNING id", (kind,)
     ).fetchone()["id"]
