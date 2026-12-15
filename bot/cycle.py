@@ -23,7 +23,18 @@ from .config import redact, settings
 # that every trade in the pilot is a completed round trip.
 PILOT_FINAL_DAY = date(2026, 12, 18)
 
-MAX_ARTICLES_PER_CYCLE = 45
+MAX_ARTICLES_PER_CYCLE = 36
+
+# How long a news item stays actionable. Past this the catalyst is stale and
+# the idea is dropped rather than traded late.
+IDEA_MAX_AGE_HOURS = 10
+
+# Refusals that describe the stock rather than the moment. These settle an idea
+# for good; everything else leaves it open to be reconsidered next cycle.
+PERMANENT_REFUSALS = (
+    "below the $", "minimum price", "average volume", "too illiquid",
+    "not a tradable",
+)
 
 
 def log(msg: str) -> None:
@@ -208,10 +219,12 @@ def consider_entries(conn, c, state: broker.AccountState, rules: dict,
                      lookback_minutes: int = 180,
                      dry_run: bool = False) -> tuple[list[dict], list[str]]:
     """Read the new news and open positions where every rule allows it."""
-    bought: list[dict] = []
     articles = gather_new_articles(conn, lookback_minutes)
     if not articles:
-        return bought, []
+        # No new news is not the same as nothing to do: ideas from earlier
+        # cycles may now fit where they did not before.
+        return act_on_pending(conn, c, state, rules, now, rules_version,
+                              dry_run=dry_run), []
 
     for a in articles:
         a.article_id = db.record_article(
@@ -221,9 +234,10 @@ def consider_entries(conn, c, state: broker.AccountState, rules: dict,
 
     result = llm.analyse_articles(articles, min_price=float(rules["min_price"]))
     llm.log_cost(conn, result, "analyse")
-    if result.error:
+    if result.error and not result.ideas:
         log(f"  model unavailable: {result.error}")
-        return bought, result.injection_flags
+        return act_on_pending(conn, c, state, rules, now, rules_version,
+                              dry_run=dry_run), result.injection_flags
     if result.injection_flags:
         for f in result.injection_flags:
             log(f"  !! instruction-like text inside a news item, NOT acted on: {f}")
@@ -232,49 +246,96 @@ def consider_entries(conn, c, state: broker.AccountState, rules: dict,
     log(f"  model: {len(result.ideas)} judged, {len(buys)} worth buying "
         f"({result.model}, ${result.cost_usd:.5f})")
 
-    # Record what the model thought, acted on or not.
+    # Record what the model thought, acted on or not. A "skip" is settled at
+    # once; a "buy" stays open for action until it is either taken or ages out.
     for idea in result.ideas:
         art = articles[idea.article_index] if 0 <= idea.article_index < len(articles) else None
         conn.execute(
             """INSERT INTO analyses (article_id, ticker, direction, confidence,
-                   holding_days, reason, model)
-               VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                   holding_days, reason, model, acted_on, thesis, entry_plan,
+                   exit_plan)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (art.article_id if art else None, idea.ticker, idea.direction,
-             idea.confidence, idea.holding_days, idea.reason, result.model),
+             idea.confidence, idea.holding_days, idea.reason, result.model,
+             idea.direction != "buy", idea.thesis, idea.entry_plan, idea.exit_plan),
         )
 
-    buys.sort(key=lambda i: i.confidence, reverse=True)
+    return act_on_pending(conn, c, state, rules, now, rules_version,
+                          dry_run=dry_run), result.injection_flags
+
+
+def act_on_pending(conn, c, state: broker.AccountState, rules: dict, now: datetime,
+                   rules_version: int, dry_run: bool = False) -> list[dict]:
+    """Act on every buy idea that is still open for action, newest first.
+
+    An idea is not consumed by the cycle that produced it. A buy the rules
+    refused because the cash was tied up, or because the cycle had already
+    opened its quota, is still a good idea twenty minutes later — so it stays
+    in ``analyses`` with ``acted_on`` false and is reconsidered every cycle
+    until it is taken, or refused for a reason that will not change, or until
+    the news behind it is too old to trade on.
+
+    This also means the pipeline is not a funnel that throws away everything it
+    cannot use immediately: the binding constraint is capital and the rules,
+    not the moment a headline happened to arrive.
+    """
+    bought: list[dict] = []
+    max_age = int(rules.get("idea_max_age_hours", IDEA_MAX_AGE_HOURS))
+
+    pending = conn.execute(
+        """SELECT an.id, an.ticker, an.confidence, an.reason, an.thesis,
+                  an.entry_plan, an.exit_plan, an.holding_days,
+                  ar.id AS article_id, ar.url, ar.headline, ar.source
+             FROM analyses an JOIN articles ar ON ar.id = an.article_id
+            WHERE an.direction = 'buy'
+              AND NOT an.acted_on
+              AND an.confidence >= %s
+              AND an.created_at > now() - make_interval(hours => %s)
+            ORDER BY an.confidence DESC, an.created_at DESC
+            LIMIT 40""",
+        (float(rules["min_confidence"]), max_age),
+    ).fetchall()
+
+    if not pending:
+        return bought
+    log(f"  {len(pending)} idea(s) open for action")
+
     entries_this_cycle = 0
     already_open = {
         r["ticker"] for r in
         conn.execute("SELECT ticker FROM trades WHERE status IN ('open','exiting')").fetchall()
     }
 
-    for idea in buys:
-        art = articles[idea.article_index] if 0 <= idea.article_index < len(articles) else None
-        if art is None:
-            db.log_refusal(conn, ticker=idea.ticker, rule="news",
-                           reason="idea did not point at a real article in the batch")
-            continue
+    def settle(analysis_id: int, why: str) -> None:
+        """Close an idea off for good — this refusal will not change."""
+        conn.execute("UPDATE analyses SET acted_on = TRUE, refused_why = %s WHERE id = %s",
+                     (why[:500], analysis_id))
 
-        if idea.ticker in already_open:
-            db.log_refusal(conn, ticker=idea.ticker, rule="one_trade_per_ticker",
+    for idea in pending:
+        art = idea
+
+        if idea["ticker"] in already_open:
+            db.log_refusal(conn, ticker=idea["ticker"], rule="one_trade_per_ticker",
                            reason="already holding an open trade in this stock")
             continue
 
-        asset = broker.tradable(c, idea.ticker)
+        ticker = idea["ticker"]
+        confidence = float(idea["confidence"] or 0)
+
+        asset = broker.tradable(c, ticker)
         if not asset:
-            db.log_refusal(conn, ticker=idea.ticker, rule="tradable",
+            settle(idea["id"], "not a tradable US equity at the broker")
+            db.log_refusal(conn, ticker=ticker, rule="tradable",
                            reason="not a tradable US equity at the broker")
             continue
 
-        liq = broker.liquidity([idea.ticker]).get(idea.ticker, {})
-        price = broker.latest_prices([idea.ticker]).get(idea.ticker) or liq.get("last_close", 0)
-        source_trust = trust.get(conn, art.source)
+        liq = broker.liquidity([ticker]).get(ticker, {})
+        price = broker.latest_prices([ticker]).get(ticker) or liq.get("last_close", 0)
+        source_trust = trust.get(conn, idea["source"])
 
-        pos_value = state.positions.get(idea.ticker, {}).get("market_value", 0.0)
+        pos_value = state.positions.get(ticker, {}).get("market_value", 0.0)
         decision = guardrails.check_buy(
-            ticker=idea.ticker,
+            ticker=ticker,
             price=float(price or 0),
             equity=state.equity,
             cash=state.cash,
@@ -282,37 +343,42 @@ def consider_entries(conn, c, state: broker.AccountState, rules: dict,
             existing_position_value=pos_value,
             open_positions=len(state.positions),
             entries_this_cycle=entries_this_cycle,
-            confidence=idea.confidence,
+            confidence=confidence,
             source_trust=source_trust,
             avg_volume=float(liq.get("avg_volume", 0)),
             now=now,
             rules=rules,
-            has_news=bool(art.url),
+            has_news=bool(idea["url"]),
         )
         if not decision.allowed:
-            log(f"  no {idea.ticker}: {decision.reason}")
-            db.log_refusal(conn, ticker=idea.ticker, rule="check_buy",
+            log(f"  no {ticker}: {decision.reason}")
+            db.log_refusal(conn, ticker=ticker, rule="check_buy",
                            reason=decision.reason,
-                           detail={"confidence": idea.confidence,
+                           detail={"confidence": confidence,
                                    "source_trust": source_trust, "price": price})
+            # A refusal about the stock itself will never change; one about this
+            # moment's cash, hours or quota will, so that idea stays open.
+            if any(k in decision.checks or k in decision.reason for k in PERMANENT_REFUSALS):
+                if any(r in decision.reason for r in PERMANENT_REFUSALS):
+                    settle(idea["id"], decision.reason)
             continue
 
         if dry_run:
-            log(f"  WOULD BUY {decision.qty} {idea.ticker} — {decision.reason} "
-                f"| conf {idea.confidence:.2f}, trust {source_trust:.2f}")
-            bought.append({"id": None, "ticker": idea.ticker, "qty": decision.qty,
-                           "price": price, "reason": idea.reason, "url": art.url,
-                           "headline": art.headline, "source": art.source,
-                           "confidence": idea.confidence, "dry_run": True})
+            log(f"  WOULD BUY {decision.qty} {ticker} — {decision.reason} "
+                f"| conf {confidence:.2f}, trust {source_trust:.2f}")
+            bought.append({"id": None, "ticker": ticker, "qty": decision.qty,
+                           "price": price, "reason": idea["reason"], "url": idea["url"],
+                           "headline": idea["headline"], "source": idea["source"],
+                           "confidence": confidence, "dry_run": True})
             entries_this_cycle += 1
-            already_open.add(idea.ticker)
+            already_open.add(ticker)
             continue
 
         try:
-            o = broker.submit_buy(c, idea.ticker, decision.qty)
+            o = broker.submit_buy(c, ticker, decision.qty)
         except Exception as exc:
-            log(f"  buy failed for {idea.ticker}: {exc}")
-            db.log_refusal(conn, ticker=idea.ticker, rule="broker",
+            log(f"  buy failed for {ticker}: {exc}")
+            db.log_refusal(conn, ticker=ticker, rule="broker",
                            reason=f"buy failed: {exc}"[:500])
             continue
 
@@ -322,28 +388,28 @@ def consider_entries(conn, c, state: broker.AccountState, rules: dict,
         row = conn.execute(
             """INSERT INTO trades (ticker, qty, status, entry_order_id, entry_price,
                    entry_at, reason, thesis, entry_plan, exit_plan, confidence,
-                   source, article_id, deadline_at, rules_version)
-               VALUES (%s,%s,'open',%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   source, article_id, analysis_id, deadline_at, rules_version)
+               VALUES (%s,%s,'open',%s,%s,now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                RETURNING id""",
-            (idea.ticker, decision.qty, o["id"], entry_price, idea.reason,
-             idea.thesis, idea.entry_plan, idea.exit_plan, idea.confidence,
-             art.source, art.article_id, deadline, rules_version),
+            (ticker, decision.qty, o["id"], entry_price, idea["reason"],
+             idea["thesis"], idea["entry_plan"], idea["exit_plan"], confidence,
+             idea["source"], idea["article_id"], idea["id"], deadline, rules_version),
         ).fetchone()
+        settle(idea["id"], "")
 
         entries_this_cycle += 1
-        already_open.add(idea.ticker)
+        already_open.add(ticker)
         state.cash -= decision.notional
-        state.pending_buy_notional += 0
-        log(f"  BOUGHT {decision.qty} {idea.ticker} @ ~${entry_price or 0:.2f} — "
-            f"{decision.reason} | conf {idea.confidence:.2f}, trust {source_trust:.2f}")
+        log(f"  BOUGHT {decision.qty} {ticker} @ ~${entry_price or 0:.2f} — "
+            f"{decision.reason} | conf {confidence:.2f}, trust {source_trust:.2f}")
         bought.append({
-            "id": row["id"], "ticker": idea.ticker, "qty": decision.qty,
-            "price": entry_price, "reason": idea.reason, "url": art.url,
-            "headline": art.headline, "source": art.source,
-            "confidence": idea.confidence,
+            "id": row["id"], "ticker": ticker, "qty": decision.qty,
+            "price": entry_price, "reason": idea["reason"], "url": idea["url"],
+            "headline": idea["headline"], "source": idea["source"],
+            "confidence": confidence,
         })
 
-    return bought, result.injection_flags
+    return bought
 
 
 # ---------------------------------------------------------------------------

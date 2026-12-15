@@ -31,7 +31,7 @@ DEFAULTS: dict[str, float | int | bool] = {
     "max_holding_days": 3,          # trading days
     "min_price": 5.00,
     "min_avg_volume": 500_000,
-    "min_confidence": 0.60,         # LLM confidence to open a position
+    "min_confidence": 0.58,         # LLM confidence to open a position
     "min_source_trust": 0.45,
     "stop_loss_pct": 0.05,
     "take_profit_pct": 0.07,

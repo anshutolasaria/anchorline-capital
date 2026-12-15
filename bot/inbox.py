@@ -184,8 +184,7 @@ def _handle(conn, M, num, msg, s) -> int:
         "SELECT id FROM inbound_emails WHERE message_id = %s", (message_id,)
     ).fetchone()
     if exists:
-        M.store(num, "+FLAGS", "\\Seen")
-        return 0
+        return 0  # already recorded; leave the mailbox exactly as it was
 
     authentic, spf, dkim, notes = check_authentication(msg, s.controller_address)
     flags = llm.scan_for_injection(f"{subject}\n{body}")
@@ -261,8 +260,12 @@ def _handle(conn, M, num, msg, s) -> int:
                      (ok, row["id"]))
         print(f"[inbox] reply {'sent' if ok else 'failed'}: {detail}")
 
-    # Only now is it safe to mark the message read.
-    M.store(num, "+FLAGS", "\\Seen")
+    # Only mail this system is actually responsible for is marked read, and
+    # only now, once the row recording what was done has committed. Everything
+    # else is logged and left untouched: the mailbox belongs to a person, and
+    # an automated reader has no business changing the state of their mail.
+    if authentic:
+        M.store(num, "+FLAGS", "\\Seen")
     return 1
 
 

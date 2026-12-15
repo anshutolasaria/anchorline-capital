@@ -47,11 +47,18 @@ CREATE TABLE IF NOT EXISTS analyses (
     confidence    DOUBLE PRECISION,
     holding_days  INTEGER,
     reason        TEXT,
+    thesis        TEXT,
+    entry_plan    TEXT,
+    exit_plan     TEXT,
     model         TEXT,
     acted_on      BOOLEAN NOT NULL DEFAULT FALSE,
     refused_why   TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE IF EXISTS analyses ADD COLUMN IF NOT EXISTS thesis TEXT;
+ALTER TABLE IF EXISTS analyses ADD COLUMN IF NOT EXISTS entry_plan TEXT;
+ALTER TABLE IF EXISTS analyses ADD COLUMN IF NOT EXISTS exit_plan TEXT;
 
 CREATE TABLE IF NOT EXISTS trades (
     id              BIGSERIAL PRIMARY KEY,
@@ -80,6 +87,8 @@ CREATE TABLE IF NOT EXISTS trades (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS trades_status_idx ON trades(status);
+CREATE INDEX IF NOT EXISTS analyses_pending_idx
+    ON analyses(acted_on, direction, confidence);
 CREATE INDEX IF NOT EXISTS trades_ticker_idx ON trades(ticker);
 
 CREATE TABLE IF NOT EXISTS source_trust (

@@ -48,6 +48,8 @@ MOVERS_URL = "https://data.alpaca.markets/v1beta1/screener/stocks/movers"
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 
 _CIK_TO_TICKER: dict[str, str] = {}
+_US_SYMBOLS: set[str] = set()
+ASSETS_URL = "https://paper-api.alpaca.markets/v2/assets"
 CIK_RE = re.compile(r"\((\d{7,10})\)")
 ITEM_RE = re.compile(r"Item\s+\d+\.\d+:[^;]{0,80}")
 
@@ -113,6 +115,41 @@ def movers(top: int = 25) -> list[str]:
     except Exception as exc:
         print(f"[news] movers unavailable: {type(exc).__name__}")
         return []
+
+
+def us_tradable_symbols() -> set[str]:
+    """Every symbol the broker will actually trade, fetched once per process.
+
+    This is what makes a wide news feed usable. Alpaca's general feed carries a
+    great deal of European coverage the pilot cannot act on, but narrowing the
+    feed to a screener list of sixty names starves it: by the second cycle the
+    same sixty have no new news. Filtering a wide feed against the broker's own
+    asset list keeps the breadth and drops only what could never be bought —
+    and it keeps US-listed ADRs, which a European-sounding name would otherwise
+    lose.
+    """
+    global _US_SYMBOLS
+    if _US_SYMBOLS:
+        return _US_SYMBOLS
+    s = settings()
+    try:
+        r = requests.get(
+            ASSETS_URL,
+            headers={"APCA-API-KEY-ID": s.alpaca_key,
+                     "APCA-API-SECRET-KEY": s.alpaca_secret},
+            params={"status": "active", "asset_class": "us_equity"},
+            timeout=45,
+        )
+        r.raise_for_status()
+        _US_SYMBOLS = {
+            a["symbol"].upper() for a in r.json()
+            if a.get("tradable") and a.get("exchange") in {"NYSE", "NASDAQ", "ARCA", "AMEX"}
+        }
+        print(f"[news] {len(_US_SYMBOLS):,} tradable US symbols")
+    except Exception as exc:
+        print(f"[news] asset list unavailable: {type(exc).__name__}")
+        _US_SYMBOLS = set()
+    return _US_SYMBOLS
 
 
 def cik_to_ticker() -> dict[str, str]:
@@ -297,11 +334,29 @@ def gather(lookback_minutes: int = 180) -> list[Article]:
     it is spent on the items that could become a trade.
     """
     universe = list(dict.fromkeys(liquid_universe(top=60) + movers(top=25)))
+    tradable = us_tradable_symbols()
+
     arts: list[Article] = []
+    # The day's most active names, asked about by name...
     for chunk in (universe[:40], universe[40:80]):
         if chunk:
             arts += fetch_alpaca(lookback_minutes=lookback_minutes, symbols=chunk)
-    arts += fetch_sec() + fetch_rss()
+    # ...and the whole feed, which is where everything else comes from.
+    arts += fetch_alpaca(lookback_minutes=lookback_minutes, limit=50)
+    arts += fetch_sec(limit=100) + fetch_rss()
+
+    # Drop anything the broker could not trade even if the news were perfect.
+    if tradable:
+        kept = []
+        for a in arts:
+            if a.source == "sec_edgar" or not a.symbols:
+                kept.append(a)
+                continue
+            usable = [s for s in a.symbols if s in tradable]
+            if usable:
+                a.symbols = usable
+                kept.append(a)
+        arts = kept
     in_universe = set(universe)
     seen: set[str] = set()
     unique: list[Article] = []

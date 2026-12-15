@@ -1,0 +1,160 @@
+/* One stylesheet. Roles, not raw hex, so light and dark swap in one place.
+   The dark steps are the palette's own dark column, not an automatic flip. */
+:root {
+  color-scheme: light;
+  --surface-0: #f7f7f5;
+  --surface-1: #ffffff;
+  --surface-2: #f1f1ef;
+  --border:    #e3e3df;
+  --border-strong: #cfcfc9;
+  --text-primary:   #191919;
+  --text-secondary: #666666;
+  --text-tertiary:  #8a8a85;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --good:    #008a17;
+  --bad:     #c8322f;
+  --warning: #b06d00;
+  --accent:  #191919;
+  --accent-text: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --surface-0: #121212;
+    --surface-1: #191919;
+    --surface-2: #232323;
+    --border:    #303030;
+    --border-strong: #404040;
+    --text-primary:   #efefef;
+    --text-secondary: #9c9c9c;
+    --text-tertiary:  #7a7a7a;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --series-4: #d28e05;
+    --good:    #0aac23;
+    --bad:     #eb6263;
+    --warning: #d28e05;
+    --accent:  #efefef;
+    --accent-text: #191919;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { padding: 0; margin: 0; }
+body {
+  background: var(--surface-0);
+  color: var(--text-primary);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; }
+
+.wrap { max-width: 1120px; margin: 0 auto; padding: 24px 18px 72px; }
+
+.paperbar {
+  background: var(--warning);
+  color: #fff;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  padding: 7px 12px;
+}
+
+header.page { margin: 26px 0 8px; }
+header.page h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.02em; }
+header.page p  { margin: 0; color: var(--text-secondary); font-size: 14px; }
+
+nav.top { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px;
+          font-size: 13.5px; }
+nav.top a { color: var(--text-secondary); text-decoration: none;
+            border-bottom: 1px solid transparent; padding-bottom: 2px; }
+nav.top a:hover { color: var(--text-primary); border-bottom-color: var(--border-strong); }
+nav.top a.on { color: var(--text-primary); border-bottom-color: var(--accent); }
+
+h2.section {
+  font-size: 12px; text-transform: uppercase; letter-spacing: .1em;
+  color: var(--text-secondary); margin: 34px 0 12px; font-weight: 600;
+}
+
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.tile .label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em;
+               color: var(--text-secondary); font-weight: 600; }
+.tile .value { font-size: 27px; font-weight: 650; letter-spacing: -0.02em;
+               margin-top: 5px; font-variant-numeric: tabular-nums; }
+.tile .sub   { font-size: 12.5px; color: var(--text-tertiary); margin-top: 2px; }
+.hero .value { font-size: 44px; }
+
+.good { color: var(--good); }
+.bad  { color: var(--bad); }
+.muted { color: var(--text-secondary); }
+
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th { text-align: left; font-size: 11px; text-transform: uppercase;
+     letter-spacing: .07em; color: var(--text-secondary); font-weight: 600;
+     padding: 0 10px 8px 0; border-bottom: 1px solid var(--border); }
+td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--border);
+     vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums;
+                 padding-right: 0; }
+tr:last-child td { border-bottom: none; }
+.scroll { overflow-x: auto; }
+
+.trade-why { color: var(--text-secondary); font-size: 12.5px; margin-top: 3px;
+             max-width: 56ch; }
+.trade-link { font-size: 12.5px; display: inline-block; margin-top: 3px; }
+
+.pill { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px;
+        border-radius: 999px; border: 1px solid var(--border-strong);
+        color: var(--text-secondary); white-space: nowrap; }
+.pill.open  { color: var(--series-1); border-color: var(--series-1); }
+.pill.win   { color: var(--good); border-color: var(--good); }
+.pill.loss  { color: var(--bad);  border-color: var(--bad); }
+.pill.alert { color: var(--bad);  border-color: var(--bad); }
+
+.bar-track { height: 7px; background: var(--surface-2); border-radius: 4px;
+             overflow: hidden; margin-top: 9px; }
+.bar-fill  { height: 100%; background: var(--accent); border-radius: 4px; }
+
+.plain { font-size: 15px; line-height: 1.65; max-width: 62ch; }
+.plain p { margin: 0 0 12px; }
+
+.note { font-size: 12.5px; color: var(--text-tertiary); margin-top: 10px; }
+.empty { color: var(--text-secondary); font-size: 14px; padding: 6px 0; }
+
+.home-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+             margin-top: 20px; }
+.home-card { display: block; text-decoration: none; background: var(--surface-1);
+             border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+.home-card:hover { border-color: var(--border-strong); }
+.home-card h3 { margin: 0 0 6px; font-size: 17px; }
+.home-card p  { margin: 0; color: var(--text-secondary); font-size: 13.5px; }
+
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px;
+          color: var(--text-secondary); margin-top: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+footer.foot { margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--border);
+              font-size: 12.5px; color: var(--text-tertiary); }
+
+@media (max-width: 640px) {
+  .wrap { padding: 18px 14px 56px; }
+  header.page h1 { font-size: 22px; }
+  .tile .value { font-size: 23px; }
+  .hero .value { font-size: 34px; }
+  table { font-size: 12.5px; }
+}

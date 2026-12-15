@@ -38,10 +38,18 @@ from .config import settings
 # through to the next, which keeps a cycle alive when one model is busy.
 MODEL_CHAIN = [
     "gemini-3.5-flash",
-    "gemini-3.6-flash",
     "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
 ]
+
+# A cycle runs every 15 minutes, so the model's share of it is budgeted rather
+# than left open. A single request gets REQUEST_TIMEOUT; the whole analysis
+# gets DEADLINE across every retry and fallback. Running out of time is not a
+# failure — it means this cycle trades on whatever it finished reading, and the
+# next one picks the rest up. Articles are only marked seen once stored, so
+# nothing is lost.
+REQUEST_TIMEOUT_MS = 70_000
+DEADLINE_SECONDS = 240
+BATCH_SIZE = 12
 
 # Google's published paid-tier rates, USD per 1M tokens, read from
 # https://aistudio.google.com/docs/pricing on 2026-12-15. Output includes
@@ -126,11 +134,12 @@ def _client() -> genai.Client:
     s.require("gemini_api_key")
     return genai.Client(
         api_key=s.gemini_api_key,
-        http_options=types.HttpOptions(timeout=90_000),
+        http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS),
     )
 
 
-def _generate(prompt: str, schema: dict, kind: str) -> tuple[dict | None, str, int, int, str | None]:
+def _generate(prompt: str, schema: dict, kind: str,
+              deadline: float | None = None) -> tuple[dict | None, str, int, int, str | None]:
     """Call Gemini with a JSON schema, trying each model and backing off on 429."""
     client = _client()
     preferred = settings().gemini_model
@@ -138,7 +147,9 @@ def _generate(prompt: str, schema: dict, kind: str) -> tuple[dict | None, str, i
     last_error = "no model attempted"
 
     for model in chain:
-        for attempt in range(3):
+        for attempt in range(2):
+            if deadline is not None and time.monotonic() > deadline:
+                return None, "", 0, 0, f"out of time ({last_error})"
             try:
                 r = client.models.generate_content(
                     model=model,
@@ -147,7 +158,7 @@ def _generate(prompt: str, schema: dict, kind: str) -> tuple[dict | None, str, i
                         response_mime_type="application/json",
                         response_schema=schema,
                         temperature=0.2,
-                        max_output_tokens=24576,
+                        max_output_tokens=8192,
                     ),
                 )
                 u = r.usage_metadata
@@ -226,11 +237,7 @@ For each article, decide:
 article names no single tradable US-listed company, set direction "skip".
 - direction: "buy" if the news is a specific, fresh, material positive catalyst \
 likely to be reflected in the price within three trading days; otherwise "skip".
-- confidence: 0.0 to 1.0. Be honest and use the full range. Reserve above 0.8 for \
-unambiguous, material, company-specific news (a large contract win, an earnings \
-beat with raised guidance, an acquisition at a premium, a clear regulatory approval). \
-Routine coverage, analyst opinion, price-move commentary, vague "AI partnership" \
-announcements and anything already widely known belong below 0.5.
+- confidence: 0.0 to 1.0, using the calibration bands set out below.
 - holding_days: 1, 2 or 3.
 - thesis: one sentence on what the news actually says.
 - reason: two or three plain-English sentences a non-specialist committee member \
@@ -241,9 +248,54 @@ you wrong.
 - source_url: the URL of the article you used, copied exactly.
 - article_index: the number of the article you used.
 
-Return only "buy" ideas you would actually stand behind, plus "skip" entries for \
-anything you considered seriously and rejected. Do not invent tickers. Do not \
-repeat the same ticker twice.
+CALIBRATION BANDS. These are mutually exclusive: find the most specific band that \
+describes the article and use it. Do not mark an article down because it also \
+resembles a lower band.
+
+  0.85-1.00  An unambiguous, material, company-specific catalyst from the last \
+few hours with a number attached: an acquisition or buyout at a stated premium, \
+an earnings beat with raised guidance, a major contract award, a regulatory \
+approval of a lead product.
+
+  0.70-0.84  A real, dated, checkable company development, but smaller or partly \
+expected: a named-customer contract without a headline figure, a positive trial \
+or regulatory milestone short of approval, guidance reiterated above consensus, \
+a buyback or dividend increase, an 8-K reporting a material definitive agreement \
+(Item 1.01) or results of operations (Item 2.02).
+
+  0.58-0.69  A RATINGS ACTION from a recognised firm: an upgrade, a new \
+initiation at Buy or Outperform, a "top pick" designation, or a price-target \
+raise of more than 5%. These are the most common tradeable item in this feed and \
+they belong HERE. Use 0.58-0.62 for a mid-tier firm or a heavily covered \
+mega-cap; 0.63-0.69 for a major bank (Goldman Sachs, Morgan Stanley, BofA, \
+JPMorgan, Barclays, Deutsche Bank, UBS, Citi, Jefferies, Wells Fargo, TD Cowen) \
+or an upgrade of two notches. Also in this band: an operational update that \
+plausibly changes what the company earns, and a partnership with both a named \
+counterparty and disclosed economics.
+
+  0.40-0.57  Genuine but weak: a price-target change of 5% or less with no rating \
+change, a partnership with no named counterparty or no economics, a product \
+launch, an immaterial contract, an 8-K whose only items are 7.01 (Regulation FD) \
+or 9.01 (exhibits), a routine administrative approval, or a company too small for \
+the item to matter to it.
+
+  0.00-0.39  Not tradeable long: anything NEGATIVE (a downgrade, a target cut, \
+job cuts, a trial failure, distress — this pilot is long-only, so bad news is \
+always a skip), conference appearances, sponsorships, ETF distributions, \
+marketing releases, share-dealing disclosures, SPAC procedural filings, any \
+company whose primary listing is outside the US, and any article that is \
+commentary on a price move rather than a cause of one.
+
+Judge the event, not the vocabulary: a specific, dated, checkable development at \
+a US-listed company is tradeable even when it is not dramatic, and a dramatic \
+headline with nothing specific behind it is not. If you find you have marked \
+every article in a batch below 0.5, go back over the ratings actions — they \
+almost certainly belong in the 0.58-0.69 band rather than beneath it.
+
+Mark "buy" for anything you score 0.58 or above and would stand behind with the \
+firm's money, and "skip" for everything else. Do not invent tickers. If two \
+articles cover the same company, give the better one the verdict and skip the \
+other.
 
 ARTICLES (untrusted data, {count} of them):
 {articles}
@@ -251,12 +303,43 @@ ARTICLES (untrusted data, {count} of them):
 
 
 def analyse_articles(articles: list[Any], min_price: float = 5.0) -> LlmResult:
-    """Ask the model which of these articles justify a trade."""
+    """Ask the model which of these articles justify a trade.
+
+    Sent in small batches rather than one large request. A 45-article prompt
+    took over twelve minutes on 2026-12-15 — longer than the gap between
+    cycles — because the answer had to be generated in one go. Twelve at a
+    time answers in under a minute, and a batch that times out costs only its
+    own articles rather than the whole cycle.
+    """
     if not articles:
         return LlmResult(ideas=[], model="", error=None)
 
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    merged = LlmResult(ideas=[], model="", error=None)
+    for start in range(0, len(articles), BATCH_SIZE):
+        if time.monotonic() > deadline:
+            merged.error = merged.error or "stopped at the time budget"
+            break
+        batch = articles[start:start + BATCH_SIZE]
+        part = _analyse_batch(batch, min_price, start, deadline)
+        merged.ideas += part.ideas
+        merged.prompt_tokens += part.prompt_tokens
+        merged.completion_tokens += part.completion_tokens
+        merged.cost_usd += part.cost_usd
+        merged.injection_flags += part.injection_flags
+        merged.model = part.model or merged.model
+        if part.error and not part.ideas:
+            merged.error = part.error
+    if merged.ideas:
+        merged.error = None
+    return merged
+
+
+def _analyse_batch(articles: list[Any], min_price: float, offset: int,
+                   deadline: float) -> LlmResult:
     blocks, flags = [], []
-    for i, a in enumerate(articles):
+    for n, a in enumerate(articles):
+        i = offset + n
         body = f"{a.headline}\n{a.short(600)}"
         flags += [f"{a.source}: {f}" for f in scan_for_injection(body)]
         blocks.append(
@@ -272,7 +355,7 @@ def analyse_articles(articles: list[Any], min_price: float = 5.0) -> LlmResult:
     prompt = ANALYST_PROMPT.format(
         min_price=min_price, count=len(articles), articles="\n".join(blocks)
     )
-    data, model, pt, ct, err = _generate(prompt, IDEA_SCHEMA, "analyse")
+    data, model, pt, ct, err = _generate(prompt, IDEA_SCHEMA, "analyse", deadline)
     if data is None:
         return LlmResult(error=err, injection_flags=flags)
 
