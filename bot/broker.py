@@ -98,6 +98,10 @@ def account_state(c: TradingClient) -> AccountState:
     )
 
 
+# A quote wider than this is not telling us what the stock is worth.
+MAX_SPREAD = 0.02
+
+
 def latest_prices(symbols: list[str]) -> dict[str, float]:
     """Mid price per symbol, from the latest quote."""
     if not symbols:
@@ -112,12 +116,19 @@ def latest_prices(symbols: list[str]) -> dict[str, float]:
         return out
     for sym, q in quotes.items():
         bid, ask = float(q.bid_price or 0), float(q.ask_price or 0)
-        if bid > 0 and ask > 0:
-            out[sym] = (bid + ask) / 2
-        elif ask > 0:
-            out[sym] = ask
-        elif bid > 0:
-            out[sym] = bid
+        if bid <= 0 or ask <= 0 or ask < bid:
+            # Half a quote is not a price. Say nothing rather than guess.
+            continue
+        mid = (bid + ask) / 2
+        if (ask - bid) / mid > MAX_SPREAD:
+            # On the free feed a thinly quoted name can show a bid and an ask
+            # several percent apart, and their midpoint is a number no trade
+            # would ever happen at. Two stop-losses fired on exactly that on
+            # 2026-12-15 -- "down 6.5%" on a stock that sold a minute later
+            # within a tenth of a percent of where it was bought. A quote this
+            # wide is not information, so it is not returned.
+            continue
+        out[sym] = mid
     return out
 
 

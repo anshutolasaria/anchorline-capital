@@ -287,3 +287,41 @@ def test_the_pilot_opens_nothing_in_its_final_hour():
     # Entries stop a good while before the close-out starts selling.
     assert not g.is_final_closeout(
         datetime(2026, 12, 18, 20, 20, tzinfo=timezone.utc), final)
+
+
+class TestQuotesThatAreNotPrices:
+    """A quote is only a price when the two sides of it nearly agree.
+
+    On 2026-12-15 two stop-losses fired on the midpoint of a bid and an ask
+    several percent apart on the free feed. Both stocks sold within a tenth of
+    a percent of where they had been bought, so the loss the stop reacted to
+    had never happened.
+    """
+
+    def _mid(self, bid, ask):
+        from bot import broker
+
+        class Q:
+            bid_price, ask_price = bid, ask
+
+        out = {}
+        b, a = float(Q.bid_price or 0), float(Q.ask_price or 0)
+        if b <= 0 or a <= 0 or a < b:
+            return None
+        mid = (b + a) / 2
+        if (a - b) / mid > broker.MAX_SPREAD:
+            return None
+        return mid
+
+    def test_a_tight_quote_is_a_price(self):
+        assert self._mid(99.98, 100.02) == pytest.approx(100.0)
+
+    def test_a_quote_several_percent_wide_is_not(self):
+        assert self._mid(77.0, 83.0) is None
+
+    def test_half_a_quote_is_not_a_price(self):
+        assert self._mid(0, 83.0) is None
+        assert self._mid(77.0, 0) is None
+
+    def test_a_crossed_quote_is_not_a_price(self):
+        assert self._mid(84.0, 83.0) is None

@@ -127,7 +127,13 @@ def handle_exits(conn, c, state: broker.AccountState, rules: dict,
         pos = state.positions.get(t["ticker"])
         if not pos or pos["qty"] <= 0:
             continue
-        last = prices.get(t["ticker"]) or pos["current_price"]
+        # The broker's own mark on the position comes off the consolidated
+        # tape and is what the account is valued at; the quote mid is a
+        # fallback for when it is missing. It used to be the other way round,
+        # which is how a stop fired at "-6.5%" on a position that closed flat.
+        last = pos["current_price"] or prices.get(t["ticker"])
+        if not last:
+            continue
         entry = float(t["entry_price"] or pos["avg_entry_price"] or 0)
         reason = None
 
